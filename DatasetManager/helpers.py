@@ -1,7 +1,19 @@
 import music21
+import torch
 from itertools import islice
 
 from music21 import note, harmony, expressions
+
+def load_pickled(path):
+    """
+    torch.load for cached dataset objects (full Python pickles).
+    PyTorch >= 2.6 defaults to weights_only=True, which refuses them.
+    """
+    try:
+        return torch.load(path, weights_only=False)
+    except TypeError:  # PyTorch < 1.13 has no weights_only argument
+        return torch.load(path)
+
 
 # constants
 SLUR_SYMBOL = '__'

@@ -1,0 +1,11 @@
+# Modern environment (Python 3.10-3.12, Windows/macOS/Linux, CPU is fine).
+# environment.yml is the original 2018 Linux/conda setup (Python 3.6).
+#   python -m venv .venv
+#   .venv\Scripts\activate          (Windows)   |   source .venv/bin/activate
+#   pip install -r requirements.txt
+torch
+numpy<2
+music21==7.3.3
+flask
+click
+tqdm

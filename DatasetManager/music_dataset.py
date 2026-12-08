@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 import os
 from torch.utils.data import TensorDataset, DataLoader
+from DatasetManager.helpers import load_pickled
 import torch
 
 
@@ -126,7 +127,7 @@ class MusicDataset(ABC):
         if self._tensor_dataset is None:
             if self.tensor_dataset_is_cached():
                 print(f'Loading TensorDataset for {self.__repr__()}')
-                self._tensor_dataset = torch.load(self.tensor_dataset_filepath)
+                self._tensor_dataset = load_pickled(self.tensor_dataset_filepath)
             else:
                 print(f'Creating {self.__repr__()} TensorDataset'
                       f' since it is not cached')

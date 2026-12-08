@@ -3,7 +3,7 @@ import os
 import music21
 import torch
 from DatasetManager.chorale_dataset import ChoraleDataset
-from DatasetManager.helpers import ShortChoraleIteratorGen
+from DatasetManager.helpers import ShortChoraleIteratorGen, load_pickled
 from DatasetManager.metadata import TickMetadata, \
     FermataMetadata, \
     KeyMetadata
@@ -70,7 +70,7 @@ class DatasetManager:
         dataset = dataset_class_name(**kwargs)
         if os.path.exists(dataset.filepath):
             print(f'Loading {dataset.__repr__()} from {dataset.filepath}')
-            dataset = torch.load(dataset.filepath)
+            dataset = load_pickled(dataset.filepath)
             dataset.cache_dir = self.cache_dir
             print(f'(the corresponding TensorDataset is not loaded)')
         else:
