@@ -95,7 +95,33 @@ docker run --runtime=nvidia -p 5000:5000 -it --rm ghadjeres/deepbach
 (GPU version, requires [nvidia-docker](https://github.com/NVIDIA/nvidia-docker).
 
 
-## Usage within MuseScore
+## Usage within MuseScore 4
+
+MuseScore 4 dropped dock plugins and `writeScore()`/`readScore()`, so the
+MuseScore 4 plugin reads the notes itself, sends them as JSON to the
+`/compose_json` endpoint and writes DeepBach's answer straight into the open
+score (one undo step).
+
+1. Start the server: `python musescore_flask_server.py`
+2. Copy the folder `musescore4/DeepBach` into your MuseScore 4 plugins folder
+   (`Documents/MuseScore4/Plugins`), then enable **DeepBach** under
+   Home → Plugins.
+3. Open a chorale with four single-voice staves (Soprano, Alto, Tenor, Bass).
+4. Run Plugins → Composing/arranging tools → DeepBach.
+   * Select a range (any measures, any of the four staves) and press
+     **Compose** to regenerate only that region.
+   * With nothing selected, **Compose** writes a new chorale over the first
+     measures of the score (measures are added if needed).
+
+Limitations: one voice per staff (voice 1 is read; for chords the top note);
+DeepBach works on a sixteenth-note grid, so tuplets are snapped to it;
+ties across the edges of the selected region are written as re-struck notes;
+note spelling of the generated notes is left to MuseScore.
+
+The helper module `musescore_json.py` has unit tests:
+`python -m unittest discover tests`.
+
+## Usage within MuseScore 3
 *Deprecated*
 
 Put `deepBachMuseScore.qml` file in your MuseScore plugins directory, and run

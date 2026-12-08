@@ -19,6 +19,9 @@ from DatasetManager.chorale_dataset import ChoraleDataset
 from DatasetManager.dataset_manager import DatasetManager
 from DatasetManager.metadata import FermataMetadata, TickMetadata, KeyMetadata
 from DeepBach.model_manager import DeepBach
+from DatasetManager.helpers import SLUR_SYMBOL
+from musescore_json import (quantize_voice, decode_region, steps_region,
+                            choose_spelling)
 
 UPLOAD_FOLDER = '/tmp'
 ALLOWED_EXTENSIONS = {'xml', 'mxl', 'mid', 'midi'}
@@ -317,6 +320,161 @@ def current_model_update():
 @app.route('/current_model', methods=['GET'])
 def current_model_get():
     return 'DeepBach'
+
+
+# ---------------------------------------------------------------------------
+# MuseScore 4 protocol (JSON instead of MusicXML files)
+# ---------------------------------------------------------------------------
+
+def _json_error(message, status=400):
+    response = jsonify(error=message)
+    response.status_code = status
+    return response
+
+
+def _build_music21_score(quantized_voices, time_signature):
+    """Build a music21 score from voices returned by quantize_voice()."""
+    dataset = deepbach.dataset
+    score = music21.stream.Score()
+    part_names = ['Soprano', 'Alto', 'Tenor', 'Bass']
+    for voice_index, events in enumerate(quantized_voices):
+        part = music21.stream.Part(id=part_names[voice_index])
+        part.append(music21.meter.TimeSignature(time_signature))
+        known_names = dataset.note2index_dicts[voice_index]
+        voice_range = dataset.voice_ranges[voice_index]
+        for ev in events:
+            element = music21.note.Rest()
+            if ev['name'] is not None:
+                midi = music21.pitch.Pitch(ev['name']).midi
+                name = choose_spelling(ev['name'], midi, known_names,
+                                       voice_range)
+                if name is None:
+                    app.logger.warning('Voice %d: %s unknown to the model, '
+                                       'replaced with a rest',
+                                       voice_index, ev['name'])
+                else:
+                    element = music21.note.Note(name)
+            element.duration = music21.duration.Duration(
+                ev['duration'] / dataset.subdivision)
+            if ev['fermata'] and element.isNote:
+                element.expressions.append(music21.expressions.Fermata())
+            part.append(element)
+        score.insert(0, part)
+    return score
+
+
+@app.route('/compose_json', methods=['POST'])
+def compose_json():
+    """
+    Used by the MuseScore 4 plugin (musescore4/DeepBach/DeepBach.qml).
+
+    Request (JSON):
+        division        MuseScore ticks per quarter note (usually 480)
+        score_end_tick  length of the score in MuseScore ticks
+        time_signature  e.g. "4/4" (optional)
+        voices          4 lists of {tick, duration, pitch|null, tpc, fermata}
+        start_tick, end_tick    selected range in MuseScore ticks;
+                                omit both to compose from scratch
+        start_staff, end_staff  selected staves, end exclusive
+
+    Response (JSON):
+        steps_per_quarter, start, end (steps), start_voice, end_voice,
+        from_scratch, voices: {voice_index: [{start, duration, pitch|null}]}
+    """
+    payload = request.get_json(force=True, silent=True)
+    if payload is None:
+        return _json_error('Expected a JSON body')
+
+    dataset = deepbach.dataset
+    subdivision = dataset.subdivision
+    num_voices = dataset.num_voices
+    timesteps_ticks = dataset.sequences_size * subdivision // 2
+
+    division = int(payload.get('division', 480))
+    if division % subdivision != 0:
+        return _json_error(f'division {division} is not a multiple of '
+                           f'{subdivision}')
+    ticks_per_step = division // subdivision
+
+    start_tick = payload.get('start_tick')
+    end_tick = payload.get('end_tick')
+    from_scratch = (start_tick is None or end_tick is None
+                    or end_tick <= start_tick)
+
+    if from_scratch:
+        num_measures = math.floor(_sequence_length_ticks / subdivision)
+        initial_num_iterations = math.floor(_num_iterations * num_measures / 3)
+        _, tensor_chorale, _ = deepbach.generation(
+            num_iterations=initial_num_iterations,
+            sequence_length_ticks=_sequence_length_ticks)
+        a, b = 0, _sequence_length_ticks
+        start_voice, end_voice = 0, num_voices
+    else:
+        voices_in = payload.get('voices') or []
+        if len(voices_in) != num_voices:
+            return _json_error(f'Expected {num_voices} voices (one per staff, '
+                               f'SATB), got {len(voices_in)}')
+        score_end_tick = int(payload['score_end_tick'])
+        length_steps = int(math.ceil(score_end_tick / float(ticks_per_step)))
+        a, b = steps_region(start_tick, end_tick, ticks_per_step,
+                            length_steps)
+        if b <= a:
+            return _json_error('Selected region is shorter than one '
+                               'sixteenth note')
+        start_voice = max(0, int(payload.get('start_staff', 0)))
+        end_voice = min(num_voices, int(payload.get('end_staff', num_voices)))
+        if end_voice <= start_voice:
+            return _json_error('Select at least one of the first four staves')
+
+        quantized = [quantize_voice(v, ticks_per_step, length_steps)
+                     for v in voices_in]
+        score = _build_music21_score(
+            quantized, payload.get('time_signature') or '4/4')
+        tensor_sheet, tensor_metadata = \
+            dataset.transposed_score_and_metadata_tensors(score, semi_tone=0)
+
+        region_length = b - a
+        if region_length <= 8:
+            batch_size = 2
+        elif region_length <= 16:
+            batch_size = 4
+        else:
+            batch_size = 8
+        num_total_iterations = max(
+            1, int(_num_iterations * region_length / batch_size))
+
+        fermata_index = [isinstance(m, FermataMetadata)
+                         for m in dataset.metadatas].index(True)
+        fermatas = tensor_metadata[0, :, fermata_index]
+
+        _, tensor_chorale, _ = deepbach.generation(
+            tensor_chorale=tensor_sheet,
+            tensor_metadata=tensor_metadata,
+            temperature=1.,
+            batch_size_per_voice=batch_size,
+            num_iterations=num_total_iterations,
+            time_index_range_ticks=[a, b],
+            fermatas=fermatas,
+            voice_index_range=[start_voice, end_voice],
+            random_init=True)
+
+    # generation() returns the chorale with START/END padding on both sides
+    tensor_chorale = tensor_chorale[:, timesteps_ticks:
+                                    tensor_chorale.size(1) - timesteps_ticks]
+
+    voices_out = {}
+    for v in range(start_voice, end_voice):
+        indices = [int(x) for x in tensor_chorale[v]]
+        voices_out[str(v)] = decode_region(
+            indices, a, b,
+            dataset.index2note_dicts[v],
+            dataset.note2index_dicts[v][SLUR_SYMBOL])
+
+    return jsonify(steps_per_quarter=subdivision,
+                   start=a, end=b,
+                   start_voice=start_voice, end_voice=end_voice,
+                   from_scratch=from_scratch,
+                   voices=voices_out)
 
 
 if __name__ == '__main__':
