@@ -250,6 +250,8 @@ class FermataMetadata(Metadata):
         j = 0
         i = 0
         fermatas = np.zeros((length,))
+        if num_notes == 0:  # soprano is all rests: no fermatas
+            return np.array(fermatas, dtype=np.int32)
         while i < length:
             if j < num_notes - 1:
                 if list_notes[j + 1].offset > i / subdivision:

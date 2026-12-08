@@ -428,6 +428,14 @@ def compose_json():
 
         quantized = [quantize_voice(v, ticks_per_step, length_steps)
                      for v in voices_in]
+        notes_per_voice = [sum(1 for e in voice if e['name'] is not None)
+                           for voice in quantized]
+        app.logger.info('compose_json: %d steps, region %d-%d, staves %d-%d, '
+                        'notes per voice %s', length_steps, a, b,
+                        start_voice, end_voice, notes_per_voice)
+        if sum(notes_per_voice) == 0:
+            return _json_error('No notes were received from the score. '
+                               'Are the first four staves empty?')
         score = _build_music21_score(
             quantized, payload.get('time_signature') or '4/4')
         tensor_sheet, tensor_metadata = \
